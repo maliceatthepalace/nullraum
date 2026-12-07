@@ -195,7 +195,7 @@ func client(args []string) {
 		go pipe(ctx, cancel, up, local)
 		pipe(ctx, cancel, local, up)
 	})
-	srv := &http.Server{Addr: *addr, Handler: web.Handler(proxy, nil), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: localOnly(*addr, web.Handler(proxy, nil)), ReadHeaderTimeout: 10 * time.Second}
 	appURL := "http://" + displayAddr(*addr) + "/app/"
 	log.Printf("Nullraum %s – lokale App: %s  →  Relay: %s", version, appURL, remote)
 	if !*noBrowser {
@@ -204,6 +204,32 @@ func client(args []string) {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// localOnly rejects requests whose Host is a foreign domain name. Without it,
+// a website could use DNS rebinding to load the local app under its own
+// origin and open the WebSocket proxy, reaching the relay from the user's IP.
+// IP literals and localhost cannot be rebound, so LAN use via IP keeps working.
+func localOnly(addr string, next http.Handler) http.Handler {
+	own, _, _ := net.SplitHostPort(addr)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !allowedHost(r.Host, own) {
+			http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func allowedHost(host, own string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "localhost" || net.ParseIP(host) != nil {
+		return true
+	}
+	return own != "" && strings.EqualFold(host, own)
 }
 
 func pipe(ctx context.Context, cancel context.CancelFunc, dst, src *websocket.Conn) {
